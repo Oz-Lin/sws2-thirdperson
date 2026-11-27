@@ -11,6 +11,12 @@ public partial class ThirdPerson
         HandleThirdPersonToggle(context);
     }
 
+    [Command("mirror", registerRaw: false)]
+    public void OnMirrorCommand(ICommandContext context)
+    {
+        HandleThirdPersonToggle(context, true);
+    }
+
     private void RegisterCustomCommand()
     {
         // Unregister previous command if exists
@@ -21,7 +27,8 @@ public partial class ThirdPerson
         }
 
         if (!string.IsNullOrEmpty(Config.CustomTPCommand) && 
-            Config.CustomTPCommand != "thirdperson")
+            Config.CustomTPCommand != "thirdperson" &&
+            !string.Equals(Config.CustomTPCommand, "mirror", StringComparison.OrdinalIgnoreCase))
         {
             _customCommandGuid = Core.Command.RegisterCommand(Config.CustomTPCommand, (context) =>
             {
@@ -30,7 +37,7 @@ public partial class ThirdPerson
         }
     }
 
-    private void HandleThirdPersonToggle(ICommandContext context)
+    private void HandleThirdPersonToggle(ICommandContext context, bool mirror = false)
     {
         var player = context.Sender;
         if (player == null) return;
@@ -55,14 +62,28 @@ public partial class ThirdPerson
             return;
         }
 
+        // Reuse the active camera when switching modes. The selected pool governs its lifetime
+        // even if the smooth-camera setting changed while that camera was active.
+        if (TrySwitchCameraMode(player, mirror)) return;
+        if (_smoothThirdPersonPool.ContainsKey(player.PlayerID))
+        {
+            ToggleSmoothThirdPerson(player, mirror);
+            return;
+        }
+        if (_thirdPersonPool.ContainsKey(player.PlayerID))
+        {
+            ToggleDefaultThirdPerson(player, mirror);
+            return;
+        }
+
         // Toggle third person based on config
         if (Config.UseSmoothCam)
         {
-            ToggleSmoothThirdPerson(player);
+            ToggleSmoothThirdPerson(player, mirror);
         }
         else
         {
-            ToggleDefaultThirdPerson(player);
+            ToggleDefaultThirdPerson(player, mirror);
         }
     }
 }

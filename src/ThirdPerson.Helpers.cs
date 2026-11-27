@@ -1,7 +1,10 @@
+// OZLIN modification: migrated the camera collision queries to SwiftlyS2 1.5 managed trace APIs.
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.Players;
 using SwiftlyS2.Shared.SchemaDefinitions;
+using SwiftlyS2.Shared.Trace;
+using SwiftlyS2.Shared.Services;
 
 namespace ThirdPerson;
 
@@ -95,27 +98,20 @@ public partial class ThirdPerson
             return Vector.Zero;
 
         var pawn = player.Pawn;
-        Vector pawnPos = pawn.AbsOrigin ?? Vector.Zero;
+        return TraceCameraPosition(core.Trace, pawn.AbsOrigin.Value, pawn.V_angle.Y, pawn, desiredDistance, verticalOffset);
+    }
 
-        float yawRadians = pawn.V_angle.Y * (float)Math.PI / 180f;
+    private static Vector TraceCameraPosition(ITraceManager traces, Vector pawnPos, float yaw,
+        CEntityInstance? pawn, float desiredDistance, float verticalOffset)
+    {
+        float yawRadians = yaw * (float)Math.PI / 180f;
         var backwardDir = new Vector(-MathF.Cos(yawRadians), -MathF.Sin(yawRadians), 0);
         var eyePos = pawnPos + new Vector(0, 0, verticalOffset);
         var targetCamPos = eyePos + backwardDir * desiredDistance;
 
-        // Perform ray trace to check for wall collisions
-        CGameTrace trace = new();
-            core.Trace.SimpleTrace(
-            eyePos,                          // Start from player eye position
-            targetCamPos,                     // End at desired camera position
-            RayType_t.RAY_TYPE_LINE,           // Use line ray for precise collision
-            RnQueryObjectSet.All,                // objectQuery - consider all objects
-            MaskTrace.Player | MaskTrace.Solid | MaskTrace.WorldGeometry | MaskTrace.Window, // interactWith - block line of sight, solid objects, world geometry
-            0,                                // interactExclude  
-            0,                                // interactAs
-            CollisionGroup.Default,             // collision group
-            ref trace,                        // Output trace result
-            pawn                             // Filter out the player itself
-        );
+        // Use the public managed trace API; the old SimpleTrace overload is no longer exported.
+        var traceParams = CameraTraceParams(pawn, MaskTrace.Player | MaskTrace.Solid | MaskTrace.WorldGeometry | MaskTrace.Window);
+        var trace = traces.TraceShapeLine(eyePos, targetCamPos, traceParams);
 
         Vector candidatePos;
         if (trace.DidHit)
@@ -196,12 +192,16 @@ public partial class ThirdPerson
             return false;
 
         var pawn = player.PlayerPawn;
-        Vector pawnPos = pawn.AbsOrigin ?? Vector.Zero;
-        
+        return TraceFrontWall(Core.Trace, pawn.AbsOrigin.Value, pawn.EyeAngles, pawn, minWallDistance);
+    }
+
+    private static bool TraceFrontWall(ITraceManager traces, Vector pawnPos, QAngle eyeAngles,
+        CEntityInstance? pawn, float minWallDistance)
+    {
         // Calculate direction from player's eye angles (where they're actually looking)
-        float yaw = pawn.EyeAngles.Yaw * (float)Math.PI / 180f;
-        float pitch = pawn.EyeAngles.Pitch * (float)Math.PI / 180f;
-        
+        float yaw = eyeAngles.Yaw * (float)Math.PI / 180f;
+        float pitch = eyeAngles.Pitch * (float)Math.PI / 180f;
+
         // Calculate 3D forward direction based on eye angles
         var forwardDir = new Vector(
             MathF.Cos(yaw) * MathF.Cos(pitch),
@@ -220,27 +220,14 @@ public partial class ThirdPerson
             Maxs = new Vector(16f, 16f, 10f)
         };
         
-        // Configure trace filter
-        var filter = new CTraceFilter(checkIgnoredEntities: true)
-        {
-            QueryShapeAttributes = new RnQueryShapeAttr_t
-            {
-                InteractsWith = MaskTrace.Solid | MaskTrace.WorldGeometry | MaskTrace.Window,
-                InteractsExclude = 0,
-                InteractsAs = 0,
-                CollisionGroup = CollisionGroup.Default,
-                ObjectSetMask = RnQueryObjectSet.All
-            }
-        };
-        
-        CGameTrace trace = new();
-        Core.Trace.TracePlayerBBox(startPos, endPos, bounds, filter, ref trace);
-        
+        var traceParams = CameraTraceParams(pawn, MaskTrace.Solid | MaskTrace.WorldGeometry | MaskTrace.Window);
+        var trace = traces.TracePlayerBBox(startPos, endPos, bounds, traceParams);
+
         if (trace.DidHit && trace.Distance < minWallDistance)
             return true;
         
         // Additional check when looking up to detect low ceilings/obstacles above
-        if (pawn.EyeAngles.Pitch < -10f)
+        if (eyeAngles.Pitch < -10f)
         {
             Vector upStart = pawnPos + new Vector(0, 0, 64f); // Eye level
             Vector upEnd = upStart + new Vector(0, 0, 10f); // 10 units straight up
@@ -251,14 +238,25 @@ public partial class ThirdPerson
                 Maxs = new Vector(16f, 16f, 32f)
             };
             
-            CGameTrace upTrace = new();
-            Core.Trace.TracePlayerBBox(upStart, upEnd, upBounds, filter, ref upTrace);
+            var upTrace = traces.TracePlayerBBox(upStart, upEnd, upBounds, traceParams);
             
             if (upTrace.DidHit && upTrace.Distance < minWallDistance)
                 return true;
         }
         
         return false;
+    }
+
+    private static TraceParams CameraTraceParams(CEntityInstance? pawn, MaskTrace mask)
+    {
+        var filter = TraceParams.Builder()
+            .WithLineRay()
+            .WithObjectQuery(RnQueryObjectSet.All)
+            .WithInteraction(mask)
+            .WithCollisionGroup(CollisionGroup.Default);
+        if (pawn is not null)
+            filter.IgnoreEntity(pawn);
+        return filter.Build();
     }
 
     // Thread-safe despawn method for camera entities using CHandle
@@ -283,6 +281,7 @@ public partial class ThirdPerson
     // Uses scheduler for safe entity operations
     private void CleanupAllCameras()
     {
+        _mirrorSessions.Clear();
         // Cleanup smooth cameras
         foreach (var kvp in _smoothThirdPersonPool.ToList())
         {

@@ -22,6 +22,7 @@ public partial class ThirdPerson
         var disconnectedKeys = _thirdPersonPool.Keys.Where(id => !connectedPlayerIds.Contains(id)).ToList();
         foreach (var playerId in disconnectedKeys)
         {
+            _mirrorSessions.Remove(playerId);
             if (_thirdPersonPool.TryRemove(playerId, out var cameraHandle))
             {
                 if (cameraHandle.IsValid && cameraHandle.Value != null)
@@ -41,6 +42,7 @@ public partial class ThirdPerson
         var disconnectedSmoothKeys = _smoothThirdPersonPool.Keys.Where(id => !connectedPlayerIds.Contains(id)).ToList();
         foreach (var playerId in disconnectedSmoothKeys)
         {
+            _mirrorSessions.Remove(playerId);
             if (_smoothThirdPersonPool.TryRemove(playerId, out var cameraHandle))
             {
                 if (cameraHandle.IsValid && cameraHandle.Value != null)
@@ -109,6 +111,7 @@ public partial class ThirdPerson
             }
         }
 
+        _mirrorSessions.Clear();
         _thirdPersonPool.Clear();
         _smoothThirdPersonPool.Clear();
     }

@@ -14,7 +14,7 @@ public partial class ThirdPerson
         return true;
     }
 
-    private void ToggleDefaultThirdPerson(IPlayer player)
+    private void ToggleDefaultThirdPerson(IPlayer player, bool mirror)
     {
         int playerIndex = player.PlayerID;
 
@@ -27,7 +27,7 @@ public partial class ThirdPerson
             }
 
             // Check if player is too close to a front wall
-            if (IsWallInFront(player, 40f))
+            if (!TryInitialCameraPose(player, mirror, out var initialPos, out var viewAngle))
             {
                 player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer["tp.too_close_wall"]}");
                 return;
@@ -41,10 +41,6 @@ public partial class ThirdPerson
                 player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer["tp.camera_error"]}");
                 return;
             }
-
-            // Calculate initial position
-            Vector initialPos = CalculatePositionInFront(player, -Config.ThirdPersonDistance, Config.ThirdPersonHeight);
-            QAngle viewAngle = player.Pawn?.V_angle ?? new QAngle();
 
             camera.Teleport(initialPos, viewAngle, Vector.Zero);
 
@@ -71,11 +67,13 @@ public partial class ThirdPerson
             // Store as CHandle for safe long-term reference
             var handle = Core.EntitySystem.GetRefEHandle(camera);
             _thirdPersonPool.TryAdd(playerIndex, handle);
+            SetCameraMode(player, mirror);
             
-            player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer["tp.activated"]}");
+            player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer[mirror ? "tp.mirror.activated" : "tp.activated"]}");
         }
         else
         {
+            _mirrorSessions.Remove(playerIndex);
             if (player.Pawn?.CameraServices != null)
             {
                 player.Pawn.CameraServices.ViewEntity.Raw = uint.MaxValue;
@@ -97,12 +95,12 @@ public partial class ThirdPerson
                 }
             }
 
-            player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer["tp.deactivated"]}");
+            player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer[mirror ? "tp.mirror.deactivated" : "tp.deactivated"]}");
 
         }
     }
 
-    private void ToggleSmoothThirdPerson(IPlayer player)
+    private void ToggleSmoothThirdPerson(IPlayer player, bool mirror)
     {
         int playerIndex = player.PlayerID;
 
@@ -115,7 +113,7 @@ public partial class ThirdPerson
             }
 
             // Check if player is too close to a front wall
-            if (IsWallInFront(player, 40f))
+            if (!TryInitialCameraPose(player, mirror, out var initialPos, out var viewAngle))
             {
                 player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer["tp.too_close_wall"]}");
                 return;
@@ -130,27 +128,27 @@ public partial class ThirdPerson
                 return;
             }
 
-            // Calculate initial position
-            Vector initialPos = CalculatePositionInFront(player, -Config.ThirdPersonDistance, Config.ThirdPersonHeight);
-            QAngle viewAngle = player.Pawn?.V_angle ?? new QAngle();
-
             camera.Teleport(initialPos, viewAngle, Vector.Zero);
 
             // Store as CHandle for safe long-term reference
             var handle = Core.EntitySystem.GetRefEHandle(camera);
             _smoothThirdPersonPool.TryAdd(playerIndex, handle);
+            SetCameraMode(player, mirror);
+            ulong sessionId = player.SessionId;
 
             // Set player's view entity to the camera on next tick
             // CRITICAL: Revalidate all entities inside callback to prevent crashes
             Core.Scheduler.NextTick(() =>
             {
                 // Revalidate player, pawn and camera inside callback
-                if (player == null || !player.IsValid) return;
+                if (player == null || !player.IsValid || player.SessionId != sessionId ||
+                    !_smoothThirdPersonPool.TryGetValue(playerIndex, out var current) || current.Raw != handle.Raw) return;
                 if (player.Pawn == null || !player.Pawn.IsValid) return;
                 if (player.Pawn.CameraServices == null) return;
                 if (!handle.IsValid || handle.Value == null)
                 {
                     _smoothThirdPersonPool.TryRemove(playerIndex, out _);
+                    _mirrorSessions.Remove(playerIndex);
                     return;
                 }
 
@@ -159,11 +157,12 @@ public partial class ThirdPerson
                 player.Pawn.CameraServices.ViewEntityUpdated();
             });
             
-            player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer["tp.activated"]}");
+            player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer[mirror ? "tp.mirror.activated" : "tp.activated"]}");
 
         }
         else
         {
+            _mirrorSessions.Remove(playerIndex);
             if (player.Pawn?.CameraServices != null)
             {
                 player.Pawn.CameraServices.ViewEntity.Raw = uint.MaxValue;
@@ -185,7 +184,7 @@ public partial class ThirdPerson
                 }
             }
 
-            player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer["tp.deactivated"]}");
+            player.SendChat($"{Helper.ChatColors.Red}{Core.Localizer["tp.prefix"]}{Helper.ChatColors.Default} {Core.Localizer[mirror ? "tp.mirror.deactivated" : "tp.deactivated"]}");
 
         }
     }

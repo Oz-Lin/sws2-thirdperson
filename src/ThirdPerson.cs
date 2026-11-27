@@ -16,6 +16,7 @@ public partial class ThirdPerson : BasePlugin {
 
   // Command registration ID for cleanup
   private Guid? _customCommandGuid = null;
+  private readonly Dictionary<int, ulong> _mirrorSessions = new();
 
   // Camera entity pools - thread-safe collections for managing active cameras
   // Using CHandle for safe long-term entity references
@@ -88,6 +89,14 @@ public partial class ThirdPerson : BasePlugin {
     Core.Event.OnEntityTakeDamage -= OnEntityTakeDamage;
     Core.Event.OnMapUnload -= OnMapUnload;
 
+    // Reset a live mirror's view before destroying its camera.
+    foreach (var entry in _mirrorSessions)
+    {
+      var player = Core.PlayerManager.GetPlayer(entry.Key);
+      if (player is { IsValid: true } && player.SessionId == entry.Value) RestoreFirstPerson(player);
+    }
+    _mirrorSessions.Clear();
+
     // Cleanup all cameras immediately to prevent memory corruption
     foreach (var kvp in _thirdPersonPool)
     {
@@ -137,13 +146,27 @@ public partial class ThirdPerson : BasePlugin {
       var cameraHandle = kvp.Value;
 
       // Validate handle and entity before accessing
-      if (player == null || !player.IsValid || !cameraHandle.IsValid || cameraHandle.Value == null)
+      if (player == null || !player.IsValid ||
+          (_mirrorSessions.TryGetValue(kvp.Key, out var mirrorOwner) && mirrorOwner != player.SessionId) ||
+          !cameraHandle.IsValid || cameraHandle.Value == null)
       {
         SafeDespawn(cameraHandle);
         _smoothThirdPersonPool.TryRemove(kvp.Key, out _);
+        if (player is { IsValid: true } && IsMirrorActive(player)) RestoreFirstPerson(player);
+        _mirrorSessions.Remove(kvp.Key);
         continue;
       }
 
+      if (IsMirrorActive(player))
+      {
+        if (!TryMirrorPose(player, out var position, out var angle))
+        {
+          CleanupPlayer(player);
+          continue;
+        }
+        cameraHandle.Value.Teleport(position, angle, Vector.Zero);
+        continue;
+      }
       UpdateCameraSmooth(cameraHandle.Value, player, Core, Config.ThirdPersonDistance, Config.ThirdPersonHeight, Config.SmoothCameraSpeed);
     }
 
@@ -154,13 +177,27 @@ public partial class ThirdPerson : BasePlugin {
       var cameraHandle = kvp.Value;
 
       // Validate handle and entity before accessing
-      if (player == null || !player.IsValid || !cameraHandle.IsValid || cameraHandle.Value == null)
+      if (player == null || !player.IsValid ||
+          (_mirrorSessions.TryGetValue(kvp.Key, out var mirrorOwner) && mirrorOwner != player.SessionId) ||
+          !cameraHandle.IsValid || cameraHandle.Value == null)
       {
         SafeDespawn(cameraHandle);
         _thirdPersonPool.TryRemove(kvp.Key, out _);
+        if (player is { IsValid: true } && IsMirrorActive(player)) RestoreFirstPerson(player);
+        _mirrorSessions.Remove(kvp.Key);
         continue;
       }
 
+      if (IsMirrorActive(player))
+      {
+        if (!TryMirrorPose(player, out var position, out var angle))
+        {
+          CleanupPlayer(player);
+          continue;
+        }
+        cameraHandle.Value.Teleport(position, angle, Vector.Zero);
+        continue;
+      }
       UpdateCamera(cameraHandle.Value, player, Core, Config.ThirdPersonDistance, Config.ThirdPersonHeight);
     }
   }
@@ -174,6 +211,8 @@ public partial class ThirdPerson : BasePlugin {
       return;
 
     int playerIndex = player.PlayerID;
+    bool wasMirrored = IsMirrorActive(player);
+    _mirrorSessions.Remove(playerIndex);
 
     // Remove smooth camera using scheduler for safety
     if (_smoothThirdPersonPool.TryRemove(playerIndex, out var smoothCameraHandle))
@@ -211,6 +250,7 @@ public partial class ThirdPerson : BasePlugin {
     if (player.Pawn?.CameraServices != null)
     {
       player.Pawn.CameraServices.ViewEntity.Raw = uint.MaxValue;
+      if (wasMirrored) player.Pawn.CameraServices.ViewEntityUpdated();
     }
 
     // Reset knife warning counter for this player

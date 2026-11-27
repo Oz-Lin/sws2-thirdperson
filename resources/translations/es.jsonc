@@ -1,5 +1,7 @@
 {
   "tp.prefix": "[ThirdPerson]",
+  "tp.mirror.activated": "Vista frontal de espejo activada.",
+  "tp.mirror.deactivated": "Vista frontal de espejo desactivada.",
   "tp.activated": "Vista en tercera persona activada.",
   "tp.deactivated": "Vista en tercera persona desactivada.",
   "tp.no_permission": "No tienes permiso para usar este comando.",
